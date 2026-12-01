@@ -37,6 +37,7 @@ environment, but this behavior can be disabled with ``--no-isolation``.
    :hidden:
 
    installation
+   approved_wheels
    changelog
    api
 

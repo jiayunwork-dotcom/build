@@ -28,6 +28,7 @@ import build
 
 from . import ProjectBuilder, _ctx
 from . import env as _env
+from ._approved import ApprovedWheels
 from ._exceptions import BuildBackendException, BuildException, FailedProcessError
 from ._types import ConfigSettings, Distribution, StrPath, SubprocessRunner
 from .env import DefaultIsolatedEnv
@@ -141,9 +142,10 @@ def _bootstrap_build_env(
     skip_dependency_check: bool,
     installer: _env.Installer,
     runner: SubprocessRunner | None = None,
+    approved_wheels: ApprovedWheels | None = None,
 ) -> Iterator[ProjectBuilder]:
     if isolation:
-        with DefaultIsolatedEnv(installer=installer) as env:
+        with DefaultIsolatedEnv(installer=installer, approved_wheels=approved_wheels) as env:
             make_builder = partial(ProjectBuilder.from_isolated_env, env, srcdir)
             if runner:
                 make_builder = partial(make_builder, runner=runner)
@@ -192,6 +194,7 @@ def _build(
     skip_dependency_check: bool,
     installer: _env.Installer,
     runner: SubprocessRunner | None = None,
+    approved_wheels: ApprovedWheels | None = None,
 ) -> str:
     with _bootstrap_build_env(
         isolation,
@@ -201,6 +204,7 @@ def _build(
         skip_dependency_check,
         installer,
         runner or (pyproject_hooks.quiet_subprocess_runner if _ctx.verbosity < 0 else None),
+        approved_wheels,
     ) as builder:
         return builder.build(distribution, outdir, config_settings)
 
@@ -255,6 +259,7 @@ def build_package(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    approved_wheels: ApprovedWheels | None = None,
 ) -> list[str]:
     """
     Run the build process.
@@ -265,10 +270,20 @@ def build_package(
     :param config_settings: Configuration settings to be passed to the backend
     :param isolation: Isolate the build in a separate environment
     :param skip_dependency_check: Do not perform the dependency check
+    :param approved_wheels: Approved wheels snapshot to install build requirements from
     """
     built: list[str] = []
     for distribution in distributions:
-        out = _build(isolation, srcdir, outdir, distribution, config_settings, skip_dependency_check, installer)
+        out = _build(
+            isolation,
+            srcdir,
+            outdir,
+            distribution,
+            config_settings,
+            skip_dependency_check,
+            installer,
+            approved_wheels=approved_wheels,
+        )
         built.append(os.path.basename(out))
     return built
 
@@ -282,6 +297,7 @@ def build_package_via_sdist(
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
     runner: SubprocessRunner | None = None,
+    approved_wheels: ApprovedWheels | None = None,
 ) -> list[str]:
     """
     Build a sdist and then the specified distributions from it.
@@ -293,6 +309,7 @@ def build_package_via_sdist(
     :param isolation: Isolate the build in a separate environment
     :param skip_dependency_check: Do not perform the dependency check
     :param runner: An alternative runner for backend subprocesses
+    :param approved_wheels: Approved wheels snapshot to install build requirements from
     """
     from ._compat import tarfile
 
@@ -300,7 +317,17 @@ def build_package_via_sdist(
         msg = 'Only binary distributions are allowed but sdist was specified'
         raise ValueError(msg)
 
-    sdist = _build(isolation, srcdir, outdir, 'sdist', config_settings, skip_dependency_check, installer, runner)
+    sdist = _build(
+        isolation,
+        srcdir,
+        outdir,
+        'sdist',
+        config_settings,
+        skip_dependency_check,
+        installer,
+        runner,
+        approved_wheels,
+    )
 
     sdist_name = os.path.basename(sdist)
     sdist_out = tempfile.mkdtemp(prefix='build-via-sdist-')
@@ -314,7 +341,15 @@ def build_package_via_sdist(
                 srcdir = os.path.join(sdist_out, sdist_name[: -len('.tar.gz')])
                 for distribution in distributions:
                     out = _build(
-                        isolation, srcdir, outdir, distribution, config_settings, skip_dependency_check, installer, runner
+                        isolation,
+                        srcdir,
+                        outdir,
+                        distribution,
+                        config_settings,
+                        skip_dependency_check,
+                        installer,
+                        runner,
+                        approved_wheels,
                     )
                     built.append(os.path.basename(out))
             finally:
@@ -425,6 +460,7 @@ def _staged_verified_release(
     skip_dependency_check: bool,
     installer: _env.Installer,
     runner: SubprocessRunner | None = None,
+    approved_wheels: ApprovedWheels | None = None,
 ) -> Iterator[tuple[str, str, str, packaging.metadata.RawMetadata]]:
     """
     Build the sdist and the wheel from it into a private directory and verify
@@ -445,6 +481,7 @@ def _staged_verified_release(
             skip_dependency_check=skip_dependency_check,
             installer=installer,
             runner=runner,
+            approved_wheels=approved_wheels,
         )
         sdist_name, wheel_name = built[0], built[1]
         metadata = release_metadata(os.path.join(staging, sdist_name), os.path.join(staging, wheel_name))
@@ -458,8 +495,11 @@ def _build_verified_release(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    approved_wheels: ApprovedWheels | None = None,
 ) -> list[str]:
-    with _staged_verified_release(srcdir, config_settings, isolation, skip_dependency_check, installer) as (
+    with _staged_verified_release(
+        srcdir, config_settings, isolation, skip_dependency_check, installer, approved_wheels=approved_wheels
+    ) as (
         staging,
         sdist_name,
         wheel_name,
@@ -482,11 +522,18 @@ def _build_verified_release_metadata(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    approved_wheels: ApprovedWheels | None = None,
 ) -> list[str]:
     # The verified wheel metadata is printed; nothing is written to outdir. The
     # subprocess runner keeps the backend output off stdout, for the JSON.
     with _staged_verified_release(
-        srcdir, config_settings, isolation, skip_dependency_check, installer, runner=_run_logged_subprocess
+        srcdir,
+        config_settings,
+        isolation,
+        skip_dependency_check,
+        installer,
+        runner=_run_logged_subprocess,
+        approved_wheels=approved_wheels,
     ) as (
         _staging,
         _sdist_name,
@@ -505,12 +552,20 @@ def _build_metadata(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    approved_wheels: ApprovedWheels | None = None,
 ) -> list[str]:
     import packaging.metadata
 
     with (
         _bootstrap_build_env(
-            isolation, srcdir, 'wheel', config_settings, skip_dependency_check, installer, runner=_run_logged_subprocess
+            isolation,
+            srcdir,
+            'wheel',
+            config_settings,
+            skip_dependency_check,
+            installer,
+            runner=_run_logged_subprocess,
+            approved_wheels=approved_wheels,
         ) as builder,
         tempfile.TemporaryDirectory() as tempdir,
         open(
@@ -692,6 +747,14 @@ def main_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='do not check that build dependencies are installed',
     )
+    install_group.add_argument(
+        '--approved-wheels',
+        metavar='MANIFEST',
+        default=None,
+        help='install build dependencies only from the wheels listed in the JSON manifest. '
+        'The manifest maps wheel file names in its directory to their lowercase SHA-256 digests. '
+        'Cannot be used together with ``--no-isolation``, ``--skip-dependency-check`` or ``--installer uv``',
+    )
 
     return parser
 
@@ -717,6 +780,7 @@ def _select_build_process(args: argparse.Namespace, parser: argparse.ArgumentPar
         parser.error('--metadata: not allowed with --sdist or --wheel')
     if args.verified_release and args.distributions:
         parser.error('--verified-release: not allowed with --sdist or --wheel')
+    _check_approved_wheels_args(args, parser)
 
     if args.verified_release and args.metadata:
         return partial(_build_verified_release_metadata)
@@ -727,6 +791,17 @@ def _select_build_process(args: argparse.Namespace, parser: argparse.ArgumentPar
     if args.distributions:
         return partial(build_package, distributions=args.distributions)
     return partial(build_package_via_sdist, distributions=['wheel'])
+
+
+def _check_approved_wheels_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.approved_wheels is None:
+        return
+    if args.no_isolation:
+        parser.error('--approved-wheels: not allowed with --no-isolation')
+    if args.skip_dependency_check:
+        parser.error('--approved-wheels: not allowed with --skip-dependency-check')
+    if args.installer == 'uv':
+        parser.error('--approved-wheels: not allowed with --installer uv')
 
 
 def main(cli_args: Sequence[str], prog: str | None = None) -> None:
@@ -764,14 +839,28 @@ def main(cli_args: Sequence[str], prog: str | None = None) -> None:
     build = _select_build_process(args, parser)
 
     with _handle_build_error():
-        built = build(
-            args.srcdir,
-            outdir,
-            config_settings=config_settings,
-            isolation=not args.no_isolation,
-            skip_dependency_check=args.skip_dependency_check,
-            installer=args.installer,
-        )
+        if args.approved_wheels is not None:
+            # The manifest and the verified wheel bytes are fixed before the build
+            # starts; the same snapshot is used for every distribution stage.
+            with ApprovedWheels.load(args.approved_wheels) as approved_wheels:
+                built = build(
+                    args.srcdir,
+                    outdir,
+                    config_settings=config_settings,
+                    isolation=not args.no_isolation,
+                    skip_dependency_check=args.skip_dependency_check,
+                    installer=args.installer,
+                    approved_wheels=approved_wheels,
+                )
+        else:
+            built = build(
+                args.srcdir,
+                outdir,
+                config_settings=config_settings,
+                isolation=not args.no_isolation,
+                skip_dependency_check=args.skip_dependency_check,
+                installer=args.installer,
+            )
         if _ctx.verbosity >= -1 and built:
             artifact_list = _natural_language_list(
                 ['{underline}{}{reset}{bold}{green}'.format(artifact, **_styles.get()) for artifact in built]

@@ -5,6 +5,15 @@ Changelog
 Unreleased
 ==========
 
+- Add ``--approved-wheels``: install build dependencies only from a manifest of
+  pre-approved wheel files, verifying each file's SHA-256 digest before the build
+  starts. Requirements are resolved only against the approved wheels (no index,
+  download cache or externally configured directories), and installed packages are
+  never replaced. Works with ``--sdist``/``--wheel``, ``--metadata`` and
+  ``--verified-release``; incompatible with ``--no-isolation``,
+  ``--skip-dependency-check`` and ``--installer uv``
+- Add ``approved_wheels`` to ``build.env.DefaultIsolatedEnv`` to install build
+  requirements from an approved wheels manifest
 - Add ``--verified-release``: build the sdist and the wheel from it into a
   private directory, verify that their metadata agree, and only then publish
   both to the output directory, never clobbering or partially updating its
