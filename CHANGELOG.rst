@@ -2,6 +2,18 @@
 Changelog
 +++++++++
 
+Unreleased
+==========
+
+- Add ``--verified-release``: build the sdist and the wheel from it into a
+  private directory, verify that their metadata agree, and only then publish
+  both to the output directory, never clobbering or partially updating its
+  contents. Combined with ``--metadata`` the verified wheel metadata is
+  printed instead
+- Add ``build.util.release_metadata`` to verify a built sdist/wheel pair and
+  return the wheel's metadata
+
+
 1.4.0 (2026-01-08)
 ==================
 

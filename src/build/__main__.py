@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
+import filecmp
 import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,7 +20,7 @@ import warnings
 
 from collections.abc import Iterator, Mapping, Sequence
 from functools import partial
-from typing import Any, NoReturn, TextIO
+from typing import TYPE_CHECKING, Any, NoReturn, TextIO
 
 import pyproject_hooks
 
@@ -29,6 +31,10 @@ from . import env as _env
 from ._exceptions import BuildBackendException, BuildException, FailedProcessError
 from ._types import ConfigSettings, Distribution, StrPath, SubprocessRunner
 from .env import DefaultIsolatedEnv
+
+
+if TYPE_CHECKING:
+    import packaging.metadata
 
 
 _COLORS = {
@@ -168,6 +174,15 @@ def _bootstrap_build_env(
         yield builder
 
 
+def _run_logged_subprocess(
+    cmd: Sequence[StrPath], cwd: str | None = None, extra_environ: Mapping[str, str] | None = None
+) -> None:
+    env = os.environ.copy()
+    if extra_environ:
+        env.update(extra_environ)
+    _ctx.run_subprocess(cmd, cwd, env)
+
+
 def _build(
     isolation: bool,
     srcdir: StrPath,
@@ -176,6 +191,7 @@ def _build(
     config_settings: ConfigSettings | None,
     skip_dependency_check: bool,
     installer: _env.Installer,
+    runner: SubprocessRunner | None = None,
 ) -> str:
     with _bootstrap_build_env(
         isolation,
@@ -184,7 +200,7 @@ def _build(
         config_settings,
         skip_dependency_check,
         installer,
-        pyproject_hooks.quiet_subprocess_runner if _ctx.verbosity < 0 else None,
+        runner or (pyproject_hooks.quiet_subprocess_runner if _ctx.verbosity < 0 else None),
     ) as builder:
         return builder.build(distribution, outdir, config_settings)
 
@@ -265,6 +281,7 @@ def build_package_via_sdist(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    runner: SubprocessRunner | None = None,
 ) -> list[str]:
     """
     Build a sdist and then the specified distributions from it.
@@ -275,6 +292,7 @@ def build_package_via_sdist(
     :param config_settings: Configuration settings to be passed to the backend
     :param isolation: Isolate the build in a separate environment
     :param skip_dependency_check: Do not perform the dependency check
+    :param runner: An alternative runner for backend subprocesses
     """
     from ._compat import tarfile
 
@@ -282,7 +300,7 @@ def build_package_via_sdist(
         msg = 'Only binary distributions are allowed but sdist was specified'
         raise ValueError(msg)
 
-    sdist = _build(isolation, srcdir, outdir, 'sdist', config_settings, skip_dependency_check, installer)
+    sdist = _build(isolation, srcdir, outdir, 'sdist', config_settings, skip_dependency_check, installer, runner)
 
     sdist_name = os.path.basename(sdist)
     sdist_out = tempfile.mkdtemp(prefix='build-via-sdist-')
@@ -295,11 +313,188 @@ def build_package_via_sdist(
                 _ctx.log(f'Building {_natural_language_list(distributions)} from sdist')
                 srcdir = os.path.join(sdist_out, sdist_name[: -len('.tar.gz')])
                 for distribution in distributions:
-                    out = _build(isolation, srcdir, outdir, distribution, config_settings, skip_dependency_check, installer)
+                    out = _build(
+                        isolation, srcdir, outdir, distribution, config_settings, skip_dependency_check, installer, runner
+                    )
                     built.append(os.path.basename(out))
             finally:
                 shutil.rmtree(sdist_out, ignore_errors=True)
     return [sdist_name, *built]
+
+
+@contextlib.contextmanager
+def _locked_directory(path: StrPath) -> Iterator[None]:
+    """
+    Hold an advisory exclusive lock on a directory.
+
+    Serializes the publishers sharing the directory without creating any file
+    in it. Degrades to a no-op on platforms without ``fcntl``.
+    """
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover
+        yield
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        msg = f'{path}: could not open output directory: {exc}'
+        raise BuildException(msg) from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
+
+
+def _place_release_file(src: str, dst: str) -> bool:
+    """
+    Place ``src`` at ``dst`` without ever clobbering existing content.
+
+    Returns True if this call placed the file. An existing regular file with
+    identical bytes is kept and False is returned; anything else with the same
+    name is an error.
+    """
+    try:
+        st = os.lstat(dst)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            msg = f'{dst}: cannot publish release file over a non-regular file'
+            raise BuildException(msg)
+        if filecmp.cmp(src, dst, shallow=False):
+            return False
+        msg = f'{dst}: a different file with the same name already exists'
+        raise BuildException(msg)
+    # Stage the content next to the target and link it into place: the link
+    # either atomically creates dst or fails, it never overwrites.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=f'.{os.path.basename(dst)}.')
+    try:
+        with os.fdopen(fd, 'wb') as tmp_file, open(src, 'rb') as src_file:
+            shutil.copyfileobj(src_file, tmp_file)
+        shutil.copymode(src, tmp)
+        try:
+            os.link(tmp, dst)
+        except FileExistsError:
+            # Another publisher won the race: identical content is fine, anything else is not.
+            st = os.lstat(dst)
+            if not stat.S_ISREG(st.st_mode) or not filecmp.cmp(tmp, dst, shallow=False):
+                msg = f'{dst}: a different file with the same name already exists'
+                raise BuildException(msg) from None
+            return False
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+    return True
+
+
+def _publish_release(outdir: StrPath, files: Sequence[tuple[str, str]]) -> None:
+    """
+    Publish release ``files`` (source path, target name pairs) into ``outdir``.
+
+    Existing identical files are kept and only missing ones are added. On
+    failure the files placed by this call are removed again while pre-existing
+    files are left untouched, so a failed run leaves no release files behind
+    and concurrent publishers observe a serial order of releases.
+    """
+    try:
+        os.makedirs(outdir, exist_ok=True)
+    except OSError as exc:
+        msg = f'{outdir}: could not create output directory: {exc}'
+        raise BuildException(msg) from exc
+    with _locked_directory(outdir):
+        placed: list[str] = []
+        try:
+            for src, name in files:
+                dst = os.path.join(outdir, name)
+                if _place_release_file(src, dst):
+                    placed.append(dst)
+        except BaseException:
+            for path in placed:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+            raise
+
+
+@contextlib.contextmanager
+def _staged_verified_release(
+    srcdir: StrPath,
+    config_settings: ConfigSettings | None,
+    isolation: bool,
+    skip_dependency_check: bool,
+    installer: _env.Installer,
+    runner: SubprocessRunner | None = None,
+) -> Iterator[tuple[str, str, str, packaging.metadata.RawMetadata]]:
+    """
+    Build the sdist and the wheel from it into a private directory and verify
+    that their metadata agree.
+
+    Yields the staging directory, the sdist and wheel file names, and the
+    verified wheel metadata. Nothing is written to the output directory.
+    """
+    from .util import release_metadata
+
+    with tempfile.TemporaryDirectory(prefix='build-verified-release-') as staging:
+        built = build_package_via_sdist(
+            srcdir,
+            staging,
+            ['wheel'],
+            config_settings=config_settings,
+            isolation=isolation,
+            skip_dependency_check=skip_dependency_check,
+            installer=installer,
+            runner=runner,
+        )
+        sdist_name, wheel_name = built[0], built[1]
+        metadata = release_metadata(os.path.join(staging, sdist_name), os.path.join(staging, wheel_name))
+        yield staging, sdist_name, wheel_name, metadata
+
+
+def _build_verified_release(
+    srcdir: StrPath,
+    outdir: StrPath,
+    config_settings: ConfigSettings | None = None,
+    isolation: bool = True,
+    skip_dependency_check: bool = False,
+    installer: _env.Installer = 'pip',
+) -> list[str]:
+    with _staged_verified_release(srcdir, config_settings, isolation, skip_dependency_check, installer) as (
+        staging,
+        sdist_name,
+        wheel_name,
+        _metadata,
+    ):
+        _publish_release(
+            outdir,
+            [
+                (os.path.join(staging, sdist_name), sdist_name),
+                (os.path.join(staging, wheel_name), wheel_name),
+            ],
+        )
+    return [sdist_name, wheel_name]
+
+
+def _build_verified_release_metadata(
+    srcdir: StrPath,
+    outdir: StrPath,
+    config_settings: ConfigSettings | None = None,
+    isolation: bool = True,
+    skip_dependency_check: bool = False,
+    installer: _env.Installer = 'pip',
+) -> list[str]:
+    # The verified wheel metadata is printed; nothing is written to outdir. The
+    # subprocess runner keeps the backend output off stdout, for the JSON.
+    with _staged_verified_release(
+        srcdir, config_settings, isolation, skip_dependency_check, installer, runner=_run_logged_subprocess
+    ) as (
+        _staging,
+        _sdist_name,
+        _wheel_name,
+        metadata,
+    ):
+        print(json.dumps(metadata, ensure_ascii=False, indent=2))
+    return []
 
 
 def _build_metadata(
@@ -313,15 +508,9 @@ def _build_metadata(
 ) -> list[str]:
     import packaging.metadata
 
-    def run_subprocess(cmd: Sequence[StrPath], cwd: str | None = None, extra_environ: Mapping[str, str] | None = None) -> None:
-        env = os.environ.copy()
-        if extra_environ:
-            env.update(extra_environ)
-        _ctx.run_subprocess(cmd, cwd, env)
-
     with (
         _bootstrap_build_env(
-            isolation, srcdir, 'wheel', config_settings, skip_dependency_check, installer, runner=run_subprocess
+            isolation, srcdir, 'wheel', config_settings, skip_dependency_check, installer, runner=_run_logged_subprocess
         ) as builder,
         tempfile.TemporaryDirectory() as tempdir,
         open(
@@ -457,6 +646,12 @@ def main_parser() -> argparse.ArgumentParser:
         action='store_true',
         help="print out a wheel's metadata in JSON format. Cannot be used in conjunction with ``--sdist`` or ``--wheel``",
     )
+    build_group.add_argument(
+        '--verified-release',
+        action='store_true',
+        help='build the sdist and the wheel from it, verify that their metadata agree, and only then publish both '
+        'to the output directory. Cannot be used in conjunction with ``--sdist`` or ``--wheel``',
+    )
     config_exclusive_group = build_group.add_mutually_exclusive_group()
     config_exclusive_group.add_argument(
         '--config-setting',
@@ -517,6 +712,23 @@ def _parse_config_settings(raw_config_settings: list[str]) -> dict[str, Any]:
     return config_settings
 
 
+def _select_build_process(args: argparse.Namespace, parser: argparse.ArgumentParser) -> partial[list[str]]:
+    if args.metadata and args.distributions:
+        parser.error('--metadata: not allowed with --sdist or --wheel')
+    if args.verified_release and args.distributions:
+        parser.error('--verified-release: not allowed with --sdist or --wheel')
+
+    if args.verified_release and args.metadata:
+        return partial(_build_verified_release_metadata)
+    if args.verified_release:
+        return partial(_build_verified_release)
+    if args.metadata:
+        return partial(_build_metadata, distributions=['wheel'])
+    if args.distributions:
+        return partial(build_package, distributions=args.distributions)
+    return partial(build_package_via_sdist, distributions=['wheel'])
+
+
 def main(cli_args: Sequence[str], prog: str | None = None) -> None:
     """
     Parse the CLI arguments and invoke the build process.
@@ -549,14 +761,7 @@ def main(cli_args: Sequence[str], prog: str | None = None) -> None:
     # outdir is relative to srcdir only if omitted.
     outdir = os.path.join(args.srcdir, 'dist') if args.outdir is None else args.outdir
 
-    if args.metadata and args.distributions:
-        parser.error('--metadata: not allowed with --sdist or --wheel')
-    elif args.metadata:
-        build = partial(_build_metadata, distributions=['wheel'])
-    elif args.distributions:
-        build = partial(build_package, distributions=args.distributions)
-    else:
-        build = partial(build_package_via_sdist, distributions=['wheel'])
+    build = _select_build_process(args, parser)
 
     with _handle_build_error():
         built = build(

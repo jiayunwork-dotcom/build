@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -15,6 +16,7 @@ import pytest
 
 import build
 import build.__main__
+import build.util
 
 
 pytestmark = pytest.mark.contextvars
@@ -635,3 +637,261 @@ def test_metadata_json_output(
     # Name normalised in old versions of setuptools.
     assert metadata['name'] in {'test_setuptools', 'test-setuptools'}
     assert metadata['version'] == '1.0.0'
+
+
+def test_parse_args_verified_release(mocker):
+    verified_release = mocker.patch('build.__main__._build_verified_release', return_value=['a-1.tar.gz', 'a-1.whl'])
+
+    build.__main__.main(['--verified-release'])
+
+    verified_release.assert_called_once_with(
+        cwd,
+        out,
+        config_settings={},
+        isolation=True,
+        skip_dependency_check=False,
+        installer=None,
+    )
+
+
+def test_parse_args_verified_release_metadata(mocker):
+    verified_release_metadata = mocker.patch('build.__main__._build_verified_release_metadata', return_value=[])
+
+    build.__main__.main(['--verified-release', '--metadata'])
+
+    verified_release_metadata.assert_called_once_with(
+        cwd,
+        out,
+        config_settings={},
+        isolation=True,
+        skip_dependency_check=False,
+        installer=None,
+    )
+
+
+@pytest.mark.parametrize('flag', ['--sdist', '-s', '--wheel', '-w'])
+def test_verified_release_incompatible_with_sdist_or_wheel(flag, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main(['--verified-release', flag])
+
+    assert exc_info.value.code == 2
+    assert '--verified-release: not allowed with --sdist or --wheel' in capsys.readouterr().err
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release(tmp_dir, package_test_setuptools):
+    # pre-existing unrelated content is left alone
+    with open(os.path.join(tmp_dir, 'unrelated.txt'), 'w') as file:
+        file.write('keep me')
+
+    build.__main__.main([package_test_setuptools, '--verified-release', '--no-isolation', '-o', tmp_dir])
+
+    assert sorted(os.listdir(tmp_dir)) == [
+        'test_setuptools-1.0.0-py3-none-any.whl',
+        'test_setuptools-1.0.0.tar.gz',
+        'unrelated.txt',
+    ]
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release_metadata(capsys, tmp_dir, package_test_setuptools):
+    outdir = os.path.join(tmp_dir, 'dist')
+
+    build.__main__.main([package_test_setuptools, '--verified-release', '--metadata', '--no-isolation', '-o', outdir])
+
+    metadata = json.loads(capsys.readouterr().out)
+    # Name normalised in old versions of setuptools.
+    assert metadata['name'] in {'test_setuptools', 'test-setuptools'}
+    assert metadata['version'] == '1.0.0'
+    # nothing is written to the output directory
+    assert not os.path.exists(outdir)
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release_metadata_matches_release_metadata(capsys, tmp_dir, package_test_setuptools):
+    build.__main__.main([package_test_setuptools, '--verified-release', '--metadata', '--no-isolation', '-o', tmp_dir])
+    cli_metadata = json.loads(capsys.readouterr().out)
+
+    sdist_name, wheel_name = build.__main__.build_package_via_sdist(
+        package_test_setuptools, tmp_dir, ['wheel'], isolation=False
+    )
+
+    assert build.util.release_metadata(os.path.join(tmp_dir, sdist_name), os.path.join(tmp_dir, wheel_name)) == cli_metadata
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release_conflict(tmp_dir, package_test_setuptools, capsys):
+    # a same-name file with different bytes blocks the release
+    sdist_path = os.path.join(tmp_dir, 'test_setuptools-1.0.0.tar.gz')
+    with open(sdist_path, 'wb') as file:
+        file.write(b'not the real sdist')
+
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main([package_test_setuptools, '--verified-release', '--no-isolation', '-o', tmp_dir])
+
+    assert exc_info.value.code == 1
+    assert 'a different file with the same name already exists' in capsys.readouterr().err
+    # the original file is untouched and no release file was left behind
+    assert os.listdir(tmp_dir) == ['test_setuptools-1.0.0.tar.gz']
+    with open(sdist_path, 'rb') as file:
+        assert file.read() == b'not the real sdist'
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release_conflict_rolls_back(tmp_dir, package_test_setuptools):
+    # a conflict on the wheel removes the sdist placed by this run
+    wheel_path = os.path.join(tmp_dir, 'test_setuptools-1.0.0-py3-none-any.whl')
+    with open(wheel_path, 'wb') as file:
+        file.write(b'not the real wheel')
+
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main([package_test_setuptools, '--verified-release', '--no-isolation', '-o', tmp_dir])
+
+    assert exc_info.value.code == 1
+    assert os.listdir(tmp_dir) == ['test_setuptools-1.0.0-py3-none-any.whl']
+    with open(wheel_path, 'rb') as file:
+        assert file.read() == b'not the real wheel'
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release_non_regular_target(tmp_dir, package_test_setuptools):
+    os.mkdir(os.path.join(tmp_dir, 'test_setuptools-1.0.0.tar.gz'))
+
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main([package_test_setuptools, '--verified-release', '--no-isolation', '-o', tmp_dir])
+
+    assert exc_info.value.code == 1
+    assert os.listdir(tmp_dir) == ['test_setuptools-1.0.0.tar.gz']
+
+
+@pytest.mark.pypy3323bug
+def test_verified_release_cant_build_via_sdist(tmp_dir, package_test_cant_build_via_sdist):
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main([package_test_cant_build_via_sdist, '--verified-release', '--no-isolation', '-o', tmp_dir])
+
+    assert exc_info.value.code == 1
+    # the failed run leaves no release files behind
+    assert os.listdir(tmp_dir) == []
+
+
+def _release_files(staging, sdist_content=b'sdist', wheel_content=b'wheel'):
+    os.makedirs(staging, exist_ok=True)
+    sdist = os.path.join(staging, 'pkg-1.0.tar.gz')
+    wheel = os.path.join(staging, 'pkg-1.0-py3-none-any.whl')
+    with open(sdist, 'wb') as file:
+        file.write(sdist_content)
+    with open(wheel, 'wb') as file:
+        file.write(wheel_content)
+    return [(sdist, 'pkg-1.0.tar.gz'), (wheel, 'pkg-1.0-py3-none-any.whl')]
+
+
+def test_publish_release_keeps_originals_and_fills_missing(tmp_path):
+    files = _release_files(str(tmp_path / 'staging'))
+    dist = str(tmp_path / 'dist')
+
+    build.__main__._publish_release(dist, files)
+    assert sorted(os.listdir(dist)) == ['pkg-1.0-py3-none-any.whl', 'pkg-1.0.tar.gz']
+
+    sdist_stat = os.stat(os.path.join(dist, 'pkg-1.0.tar.gz'))
+    wheel_stat = os.stat(os.path.join(dist, 'pkg-1.0-py3-none-any.whl'))
+
+    # re-publishing identical content keeps the original files in place
+    build.__main__._publish_release(dist, _release_files(str(tmp_path / 'staging2')))
+    assert os.stat(os.path.join(dist, 'pkg-1.0.tar.gz')).st_ino == sdist_stat.st_ino
+    assert os.stat(os.path.join(dist, 'pkg-1.0.tar.gz')).st_mtime_ns == sdist_stat.st_mtime_ns
+    assert os.stat(os.path.join(dist, 'pkg-1.0-py3-none-any.whl')).st_ino == wheel_stat.st_ino
+
+    # only the missing file is filled in
+    os.unlink(os.path.join(dist, 'pkg-1.0-py3-none-any.whl'))
+    build.__main__._publish_release(dist, _release_files(str(tmp_path / 'staging3')))
+    assert sorted(os.listdir(dist)) == ['pkg-1.0-py3-none-any.whl', 'pkg-1.0.tar.gz']
+    assert os.stat(os.path.join(dist, 'pkg-1.0.tar.gz')).st_ino == sdist_stat.st_ino
+    assert os.stat(os.path.join(dist, 'pkg-1.0-py3-none-any.whl')).st_ino != wheel_stat.st_ino
+
+
+def test_publish_release_conflict_leaves_no_files(tmp_path):
+    files = _release_files(str(tmp_path / 'staging'))
+    dist = str(tmp_path / 'dist')
+    os.mkdir(dist)
+    sdist_path = os.path.join(dist, 'pkg-1.0.tar.gz')
+    with open(sdist_path, 'wb') as file:
+        file.write(b'other')
+
+    with pytest.raises(build.BuildException, match='a different file with the same name already exists'):
+        build.__main__._publish_release(dist, files)
+
+    with open(sdist_path, 'rb') as file:
+        assert file.read() == b'other'
+    assert not os.path.exists(os.path.join(dist, 'pkg-1.0-py3-none-any.whl'))
+
+
+def test_publish_release_rolls_back_on_conflict(tmp_path):
+    files = _release_files(str(tmp_path / 'staging'))
+    dist = str(tmp_path / 'dist')
+    os.mkdir(dist)
+    wheel_path = os.path.join(dist, 'pkg-1.0-py3-none-any.whl')
+    with open(wheel_path, 'wb') as file:
+        file.write(b'other')
+
+    with pytest.raises(build.BuildException, match='a different file with the same name already exists'):
+        build.__main__._publish_release(dist, files)
+
+    # the sdist placed by this run is removed again, the original wheel stays
+    assert not os.path.exists(os.path.join(dist, 'pkg-1.0.tar.gz'))
+    with open(wheel_path, 'rb') as file:
+        assert file.read() == b'other'
+
+
+@pytest.mark.parametrize('target', ['directory', 'symlink'])
+def test_publish_release_non_regular_target(tmp_path, target):
+    files = _release_files(str(tmp_path / 'staging'))
+    dist = str(tmp_path / 'dist')
+    os.mkdir(dist)
+    sdist_path = os.path.join(dist, 'pkg-1.0.tar.gz')
+    if target == 'directory':
+        os.mkdir(sdist_path)
+    else:
+        os.symlink(files[0][0], sdist_path)
+
+    with pytest.raises(build.BuildException, match='non-regular file'):
+        build.__main__._publish_release(dist, files)
+
+    assert not os.path.exists(os.path.join(dist, 'pkg-1.0-py3-none-any.whl'))
+
+
+def test_publish_release_concurrent_conflicting(tmp_path):
+    dist = str(tmp_path / 'dist')
+    os.mkdir(dist)
+    files = [
+        _release_files(str(tmp_path / 'staging1'), b'sdist1', b'wheel1'),
+        _release_files(str(tmp_path / 'staging2'), b'sdist2', b'wheel2'),
+    ]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = [
+            future.exception() for future in [executor.submit(build.__main__._publish_release, dist, f) for f in files]
+        ]
+
+    # the releases are serialized: exactly one publisher succeeds ...
+    errors = [error for error in outcomes if error is not None]
+    assert len(errors) == 1
+    assert isinstance(errors[0], build.BuildException)
+    # ... and the winner's pair is published consistently, untouched by the loser
+    with open(os.path.join(dist, 'pkg-1.0.tar.gz'), 'rb') as file:
+        winner = file.read()
+    with open(os.path.join(dist, 'pkg-1.0-py3-none-any.whl'), 'rb') as file:
+        assert file.read() == b'wheel' + winner[-1:]
+
+
+def test_publish_release_concurrent_identical(tmp_path):
+    dist = str(tmp_path / 'dist')
+    os.mkdir(dist)
+    files = [_release_files(str(tmp_path / 'staging1')), _release_files(str(tmp_path / 'staging2'))]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = [
+            future.exception() for future in [executor.submit(build.__main__._publish_release, dist, f) for f in files]
+        ]
+
+    assert outcomes == [None, None]
+    assert sorted(os.listdir(dist)) == ['pkg-1.0-py3-none-any.whl', 'pkg-1.0.tar.gz']
