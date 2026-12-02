@@ -26,6 +26,30 @@ It is a simple build tool and does not perform any dependency management.
 By default build will build the package in an isolated
 environment, but this behavior can be disabled with ``--no-isolation``.
 
+Checking against another Python
+--------------------------------
+
+When ``--no-isolation`` is in use, ``--python PATH`` runs the build backend
+with a different Python interpreter and checks that the build dependencies are
+installed in *that* interpreter rather than the one running build:
+
+.. code-block:: console
+
+   $ python -m build --no-isolation --python /path/to/venv/bin/python .
+
+The target interpreter is only inspected, never modified, and does not need
+pip, packaging or build installed. The static ``build-system.requires`` and
+the requirements reported by the backend are both checked, together with the
+transitive ``Requires-Dist`` of every installed package; environment markers
+are evaluated against the target interpreter. If anything is missing the
+dependency chain is printed and the build exits with status ``1`` before any
+build hook runs. ``--python`` requires ``--no-isolation`` and cannot be
+combined with ``--skip-dependency-check``.
+
+The same is available through the API via
+``ProjectBuilder(source_dir, python_executable=PATH).check_dependencies(...)``
+and ``build.check_dependency(requirement, python_executable=PATH)``.
+
 .. toctree::
    :hidden:
 

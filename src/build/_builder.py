@@ -235,12 +235,19 @@ class ProjectBuilder:
         :attr:`build_system_requires` and :meth:`get_requires_for_build` for a given
         distribution.
 
+        The requirements are checked in the environment of
+        :attr:`python_executable`. When it differs from the running
+        interpreter, the check runs a read-only stdlib probe in that
+        interpreter, so it does not need pip, packaging or build installed and
+        nothing is written to it.
+
         :param distribution: Distribution to check (``sdist`` or ``wheel``)
         :param config_settings: Config settings for the build backend
         :returns: Set of variable-length unmet dependency tuples
         """
         dependencies = self.get_requires_for_build(distribution, config_settings).union(self.build_system_requires)
-        return {u for d in dependencies for u in check_dependency(d)}
+        target_python = None if self._python_executable == sys.executable else self._python_executable
+        return {u for d in dependencies for u in check_dependency(d, python_executable=target_python)}
 
     def prepare(
         self,

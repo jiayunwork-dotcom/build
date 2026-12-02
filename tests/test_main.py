@@ -42,6 +42,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -54,6 +55,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': False,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -66,6 +68,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package',
         ),
@@ -78,6 +81,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package',
         ),
@@ -90,6 +94,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package',
         ),
@@ -102,6 +107,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -114,6 +120,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -126,6 +133,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -138,6 +146,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': True,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -150,6 +159,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': 'uv',
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -162,6 +172,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -174,6 +185,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -186,6 +198,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -198,6 +211,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -210,6 +224,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -222,6 +237,7 @@ ANSI_STRIP = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
                 'isolation': True,
                 'skip_dependency_check': False,
                 'installer': None,
+                'python_executable': None,
             },
             'build_package_via_sdist',
         ),
@@ -245,9 +261,8 @@ def test_parse_args(mocker, cli_args, build_args, build_kwargs, hook):
 def test_prog():
     out = io.StringIO()
 
-    with pytest.raises(SystemExit):
-        with contextlib.redirect_stdout(out):
-            build.__main__.main(['--help'], prog='something')
+    with pytest.raises(SystemExit), contextlib.redirect_stdout(out):
+        build.__main__.main(['--help'], prog='something')
 
     assert out.getvalue().startswith('usage: something [-h]')
 
@@ -651,6 +666,7 @@ def test_parse_args_verified_release(mocker):
         isolation=True,
         skip_dependency_check=False,
         installer=None,
+        python_executable=None,
     )
 
 
@@ -666,6 +682,7 @@ def test_parse_args_verified_release_metadata(mocker):
         isolation=True,
         skip_dependency_check=False,
         installer=None,
+        python_executable=None,
     )
 
 
@@ -895,3 +912,172 @@ def test_publish_release_concurrent_identical(tmp_path):
 
     assert outcomes == [None, None]
     assert sorted(os.listdir(dist)) == ['pkg-1.0-py3-none-any.whl', 'pkg-1.0.tar.gz']
+
+
+@pytest.mark.parametrize(
+    'cli_args',
+    [
+        ['--python', '/usr/bin/python3'],
+        ['--python', '/usr/bin/python3', '--skip-dependency-check'],
+        ['--python', 'relative/python'],
+    ],
+)
+def test_python_option_validation(cli_args, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main(cli_args)
+
+    assert exc_info.value.code == 2
+    assert '--python' in capsys.readouterr().err
+
+
+def test_python_option_is_passed_through(mocker):
+    build_package_via_sdist = mocker.patch('build.__main__.build_package_via_sdist', return_value=['something'])
+    target = '/usr/bin/python3'
+
+    build.__main__.main(['--no-isolation', '--python', target])
+
+    assert build_package_via_sdist.call_args.kwargs['python_executable'] == target
+    assert build_package_via_sdist.call_args.kwargs['isolation'] is False
+
+
+def test_python_option_single_build_passes_through(mocker):
+    build_package = mocker.patch('build.__main__.build_package', return_value=['something'])
+
+    build.__main__.main(['--wheel', '--no-isolation', '--python', '/usr/bin/python3'])
+
+    assert build_package.call_args.kwargs['python_executable'] == '/usr/bin/python3'
+
+
+def test_python_option_metadata_passes_through(mocker):
+    metadata_build = mocker.patch('build.__main__._build_metadata', return_value=[])
+
+    build.__main__.main(['--metadata', '--no-isolation', '--python', '/usr/bin/python3'])
+
+    assert metadata_build.call_args.kwargs['python_executable'] == '/usr/bin/python3'
+
+
+def test_python_option_verified_release_passes_through(mocker):
+    verified_release = mocker.patch('build.__main__._build_verified_release', return_value=[])
+
+    build.__main__.main(['--verified-release', '--no-isolation', '--python', '/usr/bin/python3'])
+
+    assert verified_release.call_args.kwargs['python_executable'] == '/usr/bin/python3'
+
+
+def test_python_option_missing_dependencies_aborts_before_build(mocker, package_test_optional_hooks, tmp_dir):
+    from build._target_env import TargetEnvironment
+
+    builder = mocker.patch('build.__main__.ProjectBuilder', autospec=True).return_value
+    builder.python_executable = '/usr/bin/python3'
+    builder.check_dependencies.return_value = {('missing-chain-a',), ('parent', 'child-missing')}
+    builder.build_system_requires = set()
+    mocker.patch.object(TargetEnvironment, 'marker_environment', return_value={})
+    mocker.patch.object(TargetEnvironment, 'lookup', side_effect=lambda names: dict.fromkeys(names))
+
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main(
+            ['--wheel', '--no-isolation', '--python', '/usr/bin/python3', package_test_optional_hooks, '-o', tmp_dir]
+        )
+
+    assert exc_info.value.code == 1
+    builder.check_dependencies.assert_called_once()
+    builder.build.assert_not_called()
+
+
+@pytest.fixture
+def no_dependency_target_python(tmp_path_factory):
+    """A bare interpreter in which a requirements-free backend can run without anything installed."""
+    path = tmp_path_factory.mktemp('no-dep-target')
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(str(path))
+    return str(path / 'bin' / 'python')
+
+
+def test_python_runs_backend_in_target_python(no_dependency_target_python, tmp_dir):
+    # the inline backend only uses the standard library and declares no requirements,
+    # so the wheel is genuinely built by the bare target interpreter
+    inline_srcdir = os.path.join(os.path.dirname(__file__), 'packages', 'inline')
+
+    build.__main__.main(['--wheel', '--no-isolation', '--python', no_dependency_target_python, inline_srcdir, '-o', tmp_dir])
+
+    wheels = [name for name in os.listdir(tmp_dir) if name.endswith('.whl')]
+    assert len(wheels) == 1
+    assert wheels[0].startswith('demo_pkg_inline-1.0.0-')
+
+
+def test_python_rechecks_dependencies_on_every_stage(
+    mocker,
+    package_test_optional_hooks,
+    no_dependency_target_python,
+    tmp_dir,
+):
+    import io
+    import tarfile as stdlib_tarfile
+
+    from build._compat import tarfile
+
+    created = []
+
+    class RecordingBuilder:
+        def __init__(self, srcdir, **kwargs):
+            self.python_executable = kwargs['python_executable']
+            self.check_calls = 0
+            created.append(self)
+
+        def check_dependencies(self, distribution, config_settings=None):
+            self.check_calls += 1
+            return set()
+
+        def build(self, distribution, output_directory, config_settings=None):
+            if distribution == 'sdist':
+                name = 'stub-1.0.0.tar.gz'
+                path = os.path.join(output_directory, name)
+                with tarfile.TarFile.open(path, 'w:gz') as archive:
+                    info = stdlib_tarfile.TarInfo('stub-1.0.0/pyproject.toml')
+                    data = b'[build-system]\nrequires = []\nbuild-backend = "x"\n'
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+                return path
+            path = os.path.join(output_directory, 'stub-1.0.0-py3-none-any.whl')
+            with open(path, 'w') as file:
+                file.write('stub')
+            return path
+
+    mocker.patch('build.__main__.ProjectBuilder', side_effect=RecordingBuilder)
+
+    build.__main__.main(
+        ['--no-isolation', '--python', no_dependency_target_python, package_test_optional_hooks, '-o', tmp_dir]
+    )
+
+    # one builder per stage (sdist, then wheel from it), both bound to the target and both re-checked
+    assert len(created) == 2
+    assert all(builder.python_executable == no_dependency_target_python for builder in created)
+    assert all(builder.check_calls == 1 for builder in created)
+
+
+def test_python_missing_dependencies_stop_before_each_stage(
+    mocker,
+    package_test_optional_hooks,
+    no_dependency_target_python,
+    tmp_dir,
+):
+    class FailingBuilder:
+        def __init__(self, srcdir, **kwargs):
+            self.python_executable = kwargs['python_executable']
+
+        def check_dependencies(self, distribution, config_settings=None):
+            # the sdist stage is already unsatisfied; its build hook must never run
+            return {('never-installed',)}
+
+        def build(self, distribution, output_directory, config_settings=None):
+            msg = 'the build hook must not run when dependencies are missing'
+            raise AssertionError(msg)
+
+    mocker.patch('build.__main__.ProjectBuilder', side_effect=FailingBuilder)
+
+    with pytest.raises(SystemExit) as exc_info:
+        build.__main__.main(
+            ['--no-isolation', '--python', no_dependency_target_python, package_test_optional_hooks, '-o', tmp_dir]
+        )
+
+    assert exc_info.value.code == 1
+    assert not os.listdir(tmp_dir)

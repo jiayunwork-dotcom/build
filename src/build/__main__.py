@@ -141,6 +141,7 @@ def _bootstrap_build_env(
     skip_dependency_check: bool,
     installer: _env.Installer,
     runner: SubprocessRunner | None = None,
+    python_executable: StrPath | None = None,
 ) -> Iterator[ProjectBuilder]:
     if isolation:
         with DefaultIsolatedEnv(installer=installer) as env:
@@ -158,6 +159,8 @@ def _bootstrap_build_env(
 
     else:
         make_builder = partial(ProjectBuilder, srcdir)
+        if python_executable is not None:
+            make_builder = partial(make_builder, python_executable=python_executable)
         if runner:
             make_builder = partial(make_builder, runner=runner)
         builder = make_builder()
@@ -192,6 +195,7 @@ def _build(
     skip_dependency_check: bool,
     installer: _env.Installer,
     runner: SubprocessRunner | None = None,
+    python_executable: StrPath | None = None,
 ) -> str:
     with _bootstrap_build_env(
         isolation,
@@ -201,6 +205,7 @@ def _build(
         skip_dependency_check,
         installer,
         runner or (pyproject_hooks.quiet_subprocess_runner if _ctx.verbosity < 0 else None),
+        python_executable=python_executable,
     ) as builder:
         return builder.build(distribution, outdir, config_settings)
 
@@ -255,6 +260,7 @@ def build_package(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    python_executable: StrPath | None = None,
 ) -> list[str]:
     """
     Run the build process.
@@ -265,10 +271,20 @@ def build_package(
     :param config_settings: Configuration settings to be passed to the backend
     :param isolation: Isolate the build in a separate environment
     :param skip_dependency_check: Do not perform the dependency check
+    :param python_executable: Python executable to use when isolation is disabled
     """
     built: list[str] = []
     for distribution in distributions:
-        out = _build(isolation, srcdir, outdir, distribution, config_settings, skip_dependency_check, installer)
+        out = _build(
+            isolation,
+            srcdir,
+            outdir,
+            distribution,
+            config_settings,
+            skip_dependency_check,
+            installer,
+            python_executable=python_executable,
+        )
         built.append(os.path.basename(out))
     return built
 
@@ -282,6 +298,7 @@ def build_package_via_sdist(
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
     runner: SubprocessRunner | None = None,
+    python_executable: StrPath | None = None,
 ) -> list[str]:
     """
     Build a sdist and then the specified distributions from it.
@@ -293,6 +310,7 @@ def build_package_via_sdist(
     :param isolation: Isolate the build in a separate environment
     :param skip_dependency_check: Do not perform the dependency check
     :param runner: An alternative runner for backend subprocesses
+    :param python_executable: Python executable to use when isolation is disabled
     """
     from ._compat import tarfile
 
@@ -300,7 +318,17 @@ def build_package_via_sdist(
         msg = 'Only binary distributions are allowed but sdist was specified'
         raise ValueError(msg)
 
-    sdist = _build(isolation, srcdir, outdir, 'sdist', config_settings, skip_dependency_check, installer, runner)
+    sdist = _build(
+        isolation,
+        srcdir,
+        outdir,
+        'sdist',
+        config_settings,
+        skip_dependency_check,
+        installer,
+        runner,
+        python_executable=python_executable,
+    )
 
     sdist_name = os.path.basename(sdist)
     sdist_out = tempfile.mkdtemp(prefix='build-via-sdist-')
@@ -314,7 +342,15 @@ def build_package_via_sdist(
                 srcdir = os.path.join(sdist_out, sdist_name[: -len('.tar.gz')])
                 for distribution in distributions:
                     out = _build(
-                        isolation, srcdir, outdir, distribution, config_settings, skip_dependency_check, installer, runner
+                        isolation,
+                        srcdir,
+                        outdir,
+                        distribution,
+                        config_settings,
+                        skip_dependency_check,
+                        installer,
+                        runner,
+                        python_executable=python_executable,
                     )
                     built.append(os.path.basename(out))
             finally:
@@ -425,6 +461,7 @@ def _staged_verified_release(
     skip_dependency_check: bool,
     installer: _env.Installer,
     runner: SubprocessRunner | None = None,
+    python_executable: StrPath | None = None,
 ) -> Iterator[tuple[str, str, str, packaging.metadata.RawMetadata]]:
     """
     Build the sdist and the wheel from it into a private directory and verify
@@ -445,6 +482,7 @@ def _staged_verified_release(
             skip_dependency_check=skip_dependency_check,
             installer=installer,
             runner=runner,
+            python_executable=python_executable,
         )
         sdist_name, wheel_name = built[0], built[1]
         metadata = release_metadata(os.path.join(staging, sdist_name), os.path.join(staging, wheel_name))
@@ -458,8 +496,16 @@ def _build_verified_release(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    python_executable: StrPath | None = None,
 ) -> list[str]:
-    with _staged_verified_release(srcdir, config_settings, isolation, skip_dependency_check, installer) as (
+    with _staged_verified_release(
+        srcdir,
+        config_settings,
+        isolation,
+        skip_dependency_check,
+        installer,
+        python_executable=python_executable,
+    ) as (
         staging,
         sdist_name,
         wheel_name,
@@ -482,11 +528,18 @@ def _build_verified_release_metadata(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    python_executable: StrPath | None = None,
 ) -> list[str]:
     # The verified wheel metadata is printed; nothing is written to outdir. The
     # subprocess runner keeps the backend output off stdout, for the JSON.
     with _staged_verified_release(
-        srcdir, config_settings, isolation, skip_dependency_check, installer, runner=_run_logged_subprocess
+        srcdir,
+        config_settings,
+        isolation,
+        skip_dependency_check,
+        installer,
+        runner=_run_logged_subprocess,
+        python_executable=python_executable,
     ) as (
         _staging,
         _sdist_name,
@@ -505,12 +558,20 @@ def _build_metadata(
     isolation: bool = True,
     skip_dependency_check: bool = False,
     installer: _env.Installer = 'pip',
+    python_executable: StrPath | None = None,
 ) -> list[str]:
     import packaging.metadata
 
     with (
         _bootstrap_build_env(
-            isolation, srcdir, 'wheel', config_settings, skip_dependency_check, installer, runner=_run_logged_subprocess
+            isolation,
+            srcdir,
+            'wheel',
+            config_settings,
+            skip_dependency_check,
+            installer,
+            runner=_run_logged_subprocess,
+            python_executable=python_executable,
         ) as builder,
         tempfile.TemporaryDirectory() as tempdir,
         open(
@@ -692,6 +753,16 @@ def main_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='do not check that build dependencies are installed',
     )
+    install_group.add_argument(
+        '--python',
+        dest='python_executable',
+        metavar='PATH',
+        help=(
+            'Python executable to use for the dependency check and the backend. '
+            'Requires --no-isolation and cannot be combined with --skip-dependency-check. '
+            'The executable is only inspected, never modified, and does not need pip or build installed'
+        ),
+    )
 
     return parser
 
@@ -729,6 +800,17 @@ def _select_build_process(args: argparse.Namespace, parser: argparse.ArgumentPar
     return partial(build_package_via_sdist, distributions=['wheel'])
 
 
+def _validate_python_option(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.python_executable is None:
+        return
+    if not args.no_isolation:
+        parser.error('--python requires --no-isolation')
+    if args.skip_dependency_check:
+        parser.error('--python cannot be used together with --skip-dependency-check')
+    if not os.path.isabs(args.python_executable):
+        parser.error(f'--python must be an absolute path, got {args.python_executable!r}')
+
+
 def main(cli_args: Sequence[str], prog: str | None = None) -> None:
     """
     Parse the CLI arguments and invoke the build process.
@@ -761,6 +843,7 @@ def main(cli_args: Sequence[str], prog: str | None = None) -> None:
     # outdir is relative to srcdir only if omitted.
     outdir = os.path.join(args.srcdir, 'dist') if args.outdir is None else args.outdir
 
+    _validate_python_option(args, parser)
     build = _select_build_process(args, parser)
 
     with _handle_build_error():
@@ -771,6 +854,7 @@ def main(cli_args: Sequence[str], prog: str | None = None) -> None:
             isolation=not args.no_isolation,
             skip_dependency_check=args.skip_dependency_check,
             installer=args.installer,
+            python_executable=args.python_executable,
         )
         if _ctx.verbosity >= -1 and built:
             artifact_list = _natural_language_list(

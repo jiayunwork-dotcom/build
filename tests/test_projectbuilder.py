@@ -287,6 +287,277 @@ def test_check_dependencies(mocker, package_test_flit, monkeypatch):
         not builder.check_dependencies('wheel')
 
 
+def _target_distribution(name, version, requires=()):
+    from build._target_env import _InstalledDistribution
+
+    return _InstalledDistribution(name=name, version=version, requires=tuple(requires))
+
+
+# (installed packages in the target env, requirement, expected unmet chains)
+_TARGET_CASES = [
+    ({'extras_dep': None}, 'missing_dep', (('missing_dep',),)),
+    (
+        {'extras_dep': _target_distribution('extras_dep', '1.0.0')},
+        'extras_dep == 2.0.0',
+        (('extras_dep==2.0.0',),),
+    ),
+    (
+        {
+            'extras_dep': _target_distribution(
+                'extras_dep',
+                '1.0.0',
+                ["unmet_dep; extra == 'extra-with-unmet-deps'"],
+            ),
+        },
+        'extras_dep[extra-with-unmet-deps]',
+        (
+            (
+                'extras_dep[extra-with-unmet-deps]',
+                'unmet_dep; extra == "extra-with-unmet-deps"',
+            ),
+        ),
+    ),
+    (
+        {
+            'recursive_dep': _target_distribution('recursive_dep', '1.0.0', ['recursive_unmet_dep']),
+        },
+        'recursive_dep',
+        (('recursive_dep', 'recursive_unmet_dep'),),
+    ),
+    # marker evaluated in the target environment: active marker keeps the dep, inactive marker satisfies it
+    ({}, "missing_dep; python_version >= '3'", (('missing_dep; python_version >= "3"',),)),
+    ({}, "missing_dep; python_version < '2'", ()),
+    # cyclic dependencies stop per chain, other chains are still reported
+    (
+        {
+            'circular_dep': _target_distribution('circular_dep', '1.0.0', ['nested_circular_dep']),
+            'nested_circular_dep': _target_distribution('nested_circular_dep', '1.0.0', ['circular_dep', 'other_missing']),
+        },
+        'circular_dep',
+        (('circular_dep', 'nested_circular_dep', 'other_missing'),),
+    ),
+]
+
+
+@pytest.mark.parametrize(('installed', 'requirement', 'expected'), _TARGET_CASES)
+def test_check_dependency_in_target(mocker, installed, requirement, expected):
+    from build._target_env import TargetEnvironment
+
+    mocker.patch.object(TargetEnvironment, 'marker_environment', return_value={})
+    mocker.patch.object(
+        TargetEnvironment, 'lookup', side_effect=lambda names: dict(installed, **dict.fromkeys(names - installed.keys()))
+    )
+
+    assert tuple(build.check_dependency(requirement, python_executable='/some/python')) == expected
+
+
+def test_check_dependency_in_target_marker_environment(mocker):
+    from build._target_env import TargetEnvironment
+
+    mocker.patch.object(
+        TargetEnvironment,
+        'marker_environment',
+        return_value={'python_version': '2.7'},
+    )
+    mocker.patch.object(TargetEnvironment, 'lookup', side_effect=lambda names: dict.fromkeys(names))
+
+    # what is an active marker against the running interpreter is inactive in the target
+    assert list(build.check_dependency("missing_dep; python_version >= '3'", python_executable='/some/python')) == []
+    assert list(build.check_dependency("missing_dep; python_version < '3'", python_executable='/some/python')) == [
+        ('missing_dep; python_version < "3"',)
+    ]
+
+
+def test_check_dependency_in_target_batches_lookups(mocker):
+    from build._target_env import TargetEnvironment
+
+    mocker.patch.object(TargetEnvironment, 'marker_environment', return_value={})
+    lookup = mocker.patch.object(
+        TargetEnvironment,
+        'lookup',
+        side_effect=lambda names: {
+            'root': _target_distribution('root', '1.0', ['leaf-a', 'leaf-b']),
+            'leaf-a': None,
+            'leaf-b': None,
+        },
+    )
+
+    missing = set(build.check_dependency('root', python_executable='/some/python'))
+
+    assert missing == {('root', 'leaf-a'), ('root', 'leaf-b')}
+    # one probe per dependency depth, not one per requirement
+    assert [sorted(call.args[0]) for call in lookup.call_args_list] == [['root'], ['leaf-a', 'leaf-b']]
+
+
+def test_check_dependency_target_failure_raises_build_exception(mocker):
+    from build._target_env import TargetEnvironment
+
+    mocker.patch.object(TargetEnvironment, '_probe', side_effect=build.BuildException('boom'))
+
+    with pytest.raises(build.BuildException, match='boom'):
+        list(build.check_dependency('whatever', python_executable='/some/python'))
+
+
+def test_check_dependency_target_unreadable_result_raises_build_exception(mocker):
+    from build._target_env import TargetEnvironment
+
+    mocker.patch.object(TargetEnvironment, 'marker_environment', return_value={})
+    # the root metadata is readable, the deeper probe is not
+    mocker.patch.object(
+        TargetEnvironment,
+        'lookup',
+        side_effect=[
+            {'broken': _target_distribution('broken', '1.0', ['child'])},
+            build.BuildException('unreadable'),
+        ],
+    )
+
+    with pytest.raises(build.BuildException, match='unreadable'):
+        list(build.check_dependency('broken', python_executable='/some/python'))
+
+
+def test_check_dependencies_with_target_python(mocker, package_test_optional_hooks):
+    from build._target_env import TargetEnvironment
+
+    mocker.patch('pyproject_hooks.BuildBackendHookCaller.get_requires_for_build_sdist')
+    mocker.patch('pyproject_hooks.BuildBackendHookCaller.get_requires_for_build_wheel')
+
+    builder = build.ProjectBuilder(package_test_optional_hooks, python_executable='/some/python')
+    builder._hook.get_requires_for_build_wheel.return_value = ['some_dep']
+
+    lookup = mocker.patch.object(TargetEnvironment, 'lookup', return_value={'some_dep': None})
+    mocker.patch.object(TargetEnvironment, 'marker_environment', return_value={})
+
+    # static requirements are empty for this package, the backend-added one is unmet
+    assert builder.check_dependencies('wheel') == {('some_dep',)}
+    assert lookup.call_args.args[0] == frozenset({'some_dep'})
+
+
+def test_check_dependencies_running_interpreter_does_not_spawn_probe(mocker, package_test_optional_hooks, monkeypatch):
+    mocker.patch('pyproject_hooks.BuildBackendHookCaller.get_requires_for_build_wheel')
+    probe = mocker.patch('build._target_env.TargetEnvironment')
+
+    monkeypatch.setattr(_importlib.metadata, 'distribution', _nothing_installed)
+    builder = build.ProjectBuilder(package_test_optional_hooks)
+    builder._hook.get_requires_for_build_wheel.return_value = []
+
+    assert builder.check_dependencies('wheel') == set()
+    probe.assert_not_called()
+
+
+@pytest.fixture
+def bare_target_python(tmp_path_factory):
+    """A venv interpreter without pip, packaging or build installed."""
+    import venv
+
+    path = tmp_path_factory.mktemp('target-env')
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(str(path))
+    executable = path / 'bin' / 'python'
+    assert executable.exists()
+    return str(executable)
+
+
+def test_target_environment_needs_no_third_party_packages(bare_target_python):
+    import subprocess
+
+    for name in ('pip', 'packaging', 'build'):
+        proc = subprocess.run(
+            [bare_target_python, '-c', f'import {name}'],
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+
+    target = build._target_env.TargetEnvironment(bare_target_python)
+    assert target.lookup(frozenset({'pip', 'packaging', 'build'})) == {
+        'pip': None,
+        'packaging': None,
+        'build': None,
+    }
+
+
+def _install_fake_distribution(site_packages, name, version, requires=()):
+    import packaging.utils
+
+    dist_info = (
+        pathlib.Path(site_packages) / f'{packaging.utils.canonicalize_name(name).replace("-", "_")}-{version}.dist-info'
+    )
+    dist_info.mkdir(parents=True, exist_ok=True)
+    metadata = ['Metadata-Version: 2.1', f'Name: {name}', f'Version: {version}']
+    metadata.extend(f'Requires-Dist: {requirement}' for requirement in requires)
+    (dist_info / 'METADATA').write_text('\n'.join(metadata) + '\n', encoding='utf-8')
+    (dist_info / 'RECORD').write_text('', encoding='utf-8')
+
+
+def test_target_check_dependency_end_to_end(bare_target_python):
+    import sysconfig
+
+    site_packages = (
+        pathlib.Path(bare_target_python).parents[1] / 'lib' / f'python{sysconfig.get_python_version()}' / 'site-packages'
+    )
+    _install_fake_distribution(
+        site_packages,
+        'parent-pkg',
+        '1.0.0',
+        ['child-pkg >= 1.0', 'grand-missing', "py2-only; python_version < '2'"],
+    )
+    _install_fake_distribution(site_packages, 'child-pkg', '2.0.0', ['nested-missing'])
+
+    missing = set(build.check_dependency('parent-pkg', python_executable=bare_target_python))
+
+    assert missing == {
+        ('parent-pkg', 'child-pkg>=1.0', 'nested-missing'),
+        ('parent-pkg', 'grand-missing'),
+    }
+    # the check must not have written anything into the target environment
+    assert not list(pathlib.Path(site_packages).rglob('__pycache__'))
+
+
+def test_target_check_sees_late_installs(bare_target_python):
+    import sysconfig
+
+    site_packages = (
+        pathlib.Path(bare_target_python).parents[1] / 'lib' / f'python{sysconfig.get_python_version()}' / 'site-packages'
+    )
+
+    assert list(build.check_dependency('late-pkg', python_executable=bare_target_python)) == [('late-pkg',)]
+
+    _install_fake_distribution(site_packages, 'late-pkg', '1.0.0')
+
+    assert list(build.check_dependency('late-pkg', python_executable=bare_target_python)) == []
+
+
+def test_target_check_parallel_environments_are_independent(bare_target_python, tmp_path):
+    import concurrent.futures
+    import venv
+
+    other = tmp_path / 'other-env'
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(str(other))
+    other_python = str(other / 'bin' / 'python')
+    site_packages = (
+        pathlib.Path(bare_target_python).parents[1]
+        / 'lib'
+        / f'python{__import__("sysconfig").get_python_version()}'
+        / 'site-packages'
+    )
+    _install_fake_distribution(site_packages, 'shared-name', '1.0.0')
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(
+            executor.map(
+                lambda python: list(build.check_dependency('shared-name', python_executable=python)),
+                [bare_target_python, other_python],
+            )
+        )
+
+    assert outcomes == [[], [('shared-name',)]]
+
+
+def test_target_check_bad_interpreter_raises_build_exception():
+    with pytest.raises(build.BuildException):
+        list(build.check_dependency('x', python_executable='/this/python/does/not/exist'))
+
+
 def test_build(mocker, package_test_flit, tmp_dir):
     mocker.patch('pyproject_hooks.BuildBackendHookCaller', autospec=True)
 

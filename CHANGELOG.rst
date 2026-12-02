@@ -5,6 +5,15 @@ Changelog
 Unreleased
 ==========
 
+- Add ``--python PATH`` to run the dependency check and the build backend with
+  another Python interpreter. It requires ``--no-isolation``, cannot be
+  combined with ``--skip-dependency-check`` and only inspects the target
+  interpreter, so it does not need pip, packaging or build installed and never
+  writes to that environment
+- ``ProjectBuilder.check_dependencies`` and ``build.check_dependency`` now
+  accept a ``python_executable`` to check the requirements against another
+  interpreter, following each installed distribution's ``Requires-Dist`` and
+  evaluating environment markers against the target Python
 - Add ``--verified-release``: build the sdist and the wheel from it into a
   private directory, verify that their metadata agree, and only then publish
   both to the output directory, never clobbering or partially updating its
